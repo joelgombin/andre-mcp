@@ -629,10 +629,17 @@ def _register_tools(mcp: FastMCP) -> None:
         search_term: str | None = None,
         mandate_type: str | None = None,
         departement_code: str | None = None,
+        commune_code: str | None = None,
+        function: str | None = None,
+        profession: str | None = None,
+        active_only: bool = False,
     ) -> str:
-        """Requête les élus de la République française (base BRÉF).
+        """Requête les élus de la République française (base BRÉF + RNE après 2020).
 
         Actions : search_elu, list_mandate_types, list_elus.
+        Pour list_elus : function = 'maire', 'adjoint', 'président', 'vice-président'
+        (mandate_type='Maire' vaut function='maire') ; profession = libellé de CSP,
+        sans accents requis ('agriculteur', 'cadre') ; active_only = mandats en cours.
         """
         args = []
 
@@ -646,6 +653,14 @@ def _register_tools(mcp: FastMCP) -> None:
                 args.extend(["--mandate-type", mandate_type])
             if departement_code:
                 args.extend(["--departement", departement_code])
+            if commune_code:
+                args.extend(["--area-code", commune_code])
+            if function:
+                args.extend(["--function", function])
+            if profession:
+                args.extend(["--profession", profession])
+            if active_only:
+                args.append("--active")
 
         return _run_script("query_elus.py", args)
 
