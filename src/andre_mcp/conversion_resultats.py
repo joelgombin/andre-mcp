@@ -64,45 +64,56 @@ COLONNES = {
     },
 }
 
-# Noms de listes aux européennes 2019, désormais publiés en majuscules : André en tire
-# la famille politique, à la casse près (EURO_2019_LISTE_MAPPING, enrich_nuances.py).
-LISTES_2019 = [
-    "Alliance Jaune",
-    "Allons Enfants",
-    "Debout La France",
-    "Décroissance 2019",
-    "Démocratie Représentative",
-    "Ensemble Patriotes",
-    "Ensemble Pour Le Frexit",
-    "Envie D'Europe",
-    "Esperanto",
-    "Europe Au Service Peuples",
-    "Europe Écologie",
-    "Initiative Citoyenne",
-    "La France Insoumise",
-    "La Ligne Claire",
-    "Les Européens",
-    "Les Oublies De L'Europe",
-    "Liste Citoyenne",
-    "Liste De La Reconquête",
-    "Lutte Ouvrière",
-    "Neutre Et Actif",
-    "Pace",
-    "Parti Animaliste",
-    "Parti Fed. Européen",
-    "Parti Pirate",
-    "Pour L'Europe Des Gens",
-    "Prenez Le Pouvoir",
-    "Renaissance",
-    "Révolutionnaire",
-    "Udlef",
-    "Une France Royale",
-    "Union Droite-Centre",
-    "Urgence Écologie",
-    "À Voix Égales",
-    "Évolution Citoyenne",
-]
-_LISTES_2019 = ", ".join("'" + n.replace("'", "''") + "'" for n in LISTES_2019)
+# Listes aux européennes 2019, nom abrégé → nom complet. Les noms abrégés sont désormais
+# publiés en majuscules, or André en tire la famille politique à la casse près
+# (EURO_2019_LISTE_MAPPING, enrich_nuances.py) ; les noms complets ne sont plus publiés.
+LISTES_2019 = {
+    "Alliance Jaune": "Alliance Jaune, La Révolte Par Le Vote",
+    "Allons Enfants": "Allons Enfants",
+    "Debout La France": "Le Courage De Défendre Les Français Avec Nicolas Dupont-Aignan. Debout La France ! - Cnip",
+    "Décroissance 2019": "Décroissance 2019",
+    "Démocratie Représentative": "Démocratie Représentative",
+    "Ensemble Patriotes": "Ensemble Patriotes Et Gilets Jaunes : Pour La France, Sortons De L'Union Européenne !",
+    "Ensemble Pour Le Frexit": "Ensemble Pour Le Frexit",
+    "Envie D'Europe": "Envie D'Europe Écologique Et Sociale",
+    "Esperanto": "Espéranto - Langue Commune Équitable Pour L'Europe",
+    "Europe Au Service Peuples": "Une Europe Au Service Des Peuples",
+    "Europe Écologie": "Europe Écologie",
+    "Initiative Citoyenne": "Mouvement Pour L'Initiative Citoyenne",
+    "La France Insoumise": "La France Insoumise",
+    "La Ligne Claire": "La Ligne Claire",
+    "Les Européens": "Les Européens",
+    "Les Oublies De L'Europe": "Les Oubliés De L'Europe - Artisans, Commerçants, Professions Libérales Et Indépendants - Acpli -",
+    "Liste Citoyenne": "Liste Citoyenne Du Printemps Européen Avec Benoît Hamon Soutenue Par Génération.S Et Dème-Diem 25",
+    "Liste De La Reconquête": "Liste De La Reconquête",
+    "Lutte Ouvrière": "Lutte Ouvrière - Contre Le Grand Capital, Le Camp Des Travailleurs",
+    "Neutre Et Actif": "Neutre Et Actif",
+    "Pace": "Pace - Parti Des Citoyens Européens",
+    "Parti Animaliste": "Parti Animaliste",
+    "Parti Fed. Européen": "Parti Fédéraliste Européen - Pour Une Europe Qui Protège Ses Citoyens",
+    "Parti Pirate": "Parti Pirate",
+    "Pour L'Europe Des Gens": "Pour L'Europe Des Gens Contre L'Europe De L'Argent",
+    "Prenez Le Pouvoir": "Prenez Le Pouvoir, Liste Soutenue Par Marine Le Pen",
+    "Renaissance": "Renaissance Soutenue Par La République En Marche, Le Modem Et Ses Partenaires",
+    "Révolutionnaire": "Parti Révolutionnaire Communistes",
+    "Udlef": "Udlef (Union Démocratique Pour La Liberté Égalité Fraternité)",
+    "Une France Royale": "Une France Royale Au Coeur De L'Europe",
+    "Union Droite-Centre": "Union De La Droite Et Du Centre",
+    "Urgence Écologie": "Urgence Écologie",
+    "À Voix Égales": "À Voix Égales",
+    "Évolution Citoyenne": "Évolution Citoyenne",
+}
+
+
+def _tableau_sql(textes) -> str:
+    return "[" + ", ".join("'" + t.replace("'", "''") + "'" for t in textes) + "]"
+
+
+# Rang de la liste (0 si inconnue ou si autre scrutin)
+_RANG_2019 = (f"CASE WHEN id_election LIKE '2019_euro%' THEN COALESCE(list_position("
+              f"{_tableau_sql(n.upper() for n in LISTES_2019)}, upper(libelle_abrege_liste)), 0) ELSE 0 END")
+_LISTE_2019_ABREGE = f"{_tableau_sql(LISTES_2019)}[{_RANG_2019}]"
+_LISTE_2019_COMPLET = f"{_tableau_sql(LISTES_2019.values())}[{_RANG_2019}]"
 
 # Législatives 2024 : le premier tour est publié avec ZA pour les bureaux et 971 pour les
 # candidats. On garde les codes INSEE, comme en 2026 et dans le CSV des circonscriptions.
@@ -148,9 +159,10 @@ def convertir_resultats(source: Path, cible: Path, table: str, sans_muni_2026: b
             remplacements = {
                 # Seul scrutin codé M/F au lieu de H/F
                 "sexe ": f"CASE WHEN {_LEGI_2024} AND sexe = 'M' THEN 'H' ELSE sexe END AS \"Sexe\"",
-                "libelle_abrege_liste ": f"""CASE WHEN id_election LIKE '2019_euro%' THEN COALESCE(
-                    list_filter([{_LISTES_2019}], lambda n: upper(n) = upper(libelle_abrege_liste))[1],
-                    libelle_abrege_liste) ELSE libelle_abrege_liste END AS "Libellé Abrégé Liste\"""",
+                "libelle_abrege_liste ": f"COALESCE({_LISTE_2019_ABREGE}, libelle_abrege_liste) "
+                                         'AS "Libellé Abrégé Liste"',
+                "libelle_etendu_liste ": f"COALESCE(libelle_etendu_liste, {_LISTE_2019_COMPLET}) "
+                                         'AS "Libellé Etendu Liste"',
             }
             selection = [next((r for debut, r in remplacements.items() if s.startswith(debut)), s)
                          for s in selection]
