@@ -12,13 +12,15 @@ from tqdm import tqdm
 DATASETS = {
     # --- Essentiels (category=essential, ~280 Mo) ---
     "general_results": {
-        "url": "https://object.files.data.gouv.fr/data-pipeline-open/elections/general_results.parquet",
+        "url": "https://www.data.gouv.fr/api/1/datasets/r/ff16d511-10c0-405e-9b35-511723948fce",
+        "conversion": "general",
         "output": "resultats/general_results.parquet",
         "category": "essential",
         "description": "Résultats généraux bureau de vote (1999-2024, ~136 Mo)",
     },
     "candidats_results": {
-        "url": "https://object.files.data.gouv.fr/data-pipeline-open/elections/candidats_results.parquet",
+        "url": "https://www.data.gouv.fr/api/1/datasets/r/4d3b35f6-0b22-4415-a24c-419a676312e2",
+        "conversion": "candidats",
         "output": "resultats/candidats_results.parquet",
         "category": "essential",
         "description": "Résultats par candidat bureau de vote (1999-2024, ~87 Mo)",
@@ -130,6 +132,30 @@ def download_file(
 
     size_mb = output_path.stat().st_size / (1024 * 1024)
     print(f"  ✓ {desc} ({size_mb:.1f} Mo)")
+    return True
+
+
+def download_resultats(
+    url: str, output_path: Path, table: str, force: bool = False, description: str = "",
+) -> bool:
+    """Télécharge un fichier de résultats et le convertit au format attendu par la base."""
+    import duckdb
+
+    from andre_mcp.conversion_resultats import convertir_resultats
+
+    if output_path.exists() and not force:
+        return download_file(url, output_path, description=description)  # « déjà présent »
+    brut = output_path.with_name(output_path.name + ".source")
+    try:
+        if not download_file(url, brut, force=True, description=description):
+            return False
+        # Ce paquet n'a pas de fichiers municipales 2026 séparés : on les garde ici
+        convertir_resultats(brut, output_path, table, sans_muni_2026=False)
+    except (ValueError, duckdb.Error) as e:
+        print(f"  ✗ Conversion de {output_path.name} impossible : {e}")
+        return False
+    finally:
+        brut.unlink(missing_ok=True)
     return True
 
 
@@ -269,11 +295,13 @@ def download_datasets(
             continue
 
         output_path = data_dir / ds["output"]
-        result = download_file(
+        telecharger = download_resultats if "conversion" in ds else download_file
+        result = telecharger(
             url=ds["url"],
             output_path=output_path,
             force=force,
             description=ds.get("description", name),
+            **({"table": ds["conversion"]} if "conversion" in ds else {}),
         )
 
         if result:
