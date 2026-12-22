@@ -382,8 +382,8 @@ def _register_tools(mcp: FastMCP) -> None:
           tous en un appel, agrégats dans « ensembles ». group_by='region'|
           'departement' ajoute un agrégat pondéré PAR MAILLE dans le même appel —
           ne jamais boucler un appel par région.
-        - bureau_breakdown : pivot par bureau (top_n nuances/blocs + participation,
-          with_sociodem optionnel) pour commune_code + election_id.
+        - bureau_breakdown : pivot par bureau (top_n nuances, ou candidats pour une
+          présidentielle, + participation, with_sociodem optionnel) pour commune_code + election_id.
         """
         # --- Actions « panel » : chacune construit ses propres flags et retourne
         #     directement, en miroir du dispatch de l'agent principal (main.py). ---
