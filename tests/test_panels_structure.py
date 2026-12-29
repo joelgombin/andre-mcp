@@ -20,7 +20,7 @@ sys.path[:0] = [str(RACINE / "andre-mcp" / "src"), str(RACINE), str(RACINE / "te
 import extrait_elections  # noqa: E402
 import query_elections  # noqa: E402
 from mcp.shared.memory import create_connected_server_and_client_session  # noqa: E402
-from test_panels_sorties_figees import SORTIES, sans_chemin  # noqa: E402
+from test_elections_sorties_figees import SORTIES, sans_chemin  # noqa: E402
 
 import andre_mcp.server as serveur  # noqa: E402
 from andre_mcp.elections import PANELS  # noqa: E402
@@ -201,31 +201,6 @@ def test_calcul_trop_long_interrompu(monkeypatch, arguments):
     assert time.monotonic() - debut < 5
     assert reponse.isError and "délai (0.3 s)" in reponse.content[0].text
     assert garde.acquire(timeout=2)
-
-
-def test_actions_non_portees_une_a_la_fois(monkeypatch):
-    """Elles lancent encore un sous-processus : l'une après l'autre, sans bloquer les panels."""
-    verrou, en_cours, maximum, panel_fini = threading.Lock(), 0, 0, threading.Event()
-
-    def faux_script(script, args):
-        nonlocal en_cours, maximum
-        with verrou:
-            en_cours += 1
-            maximum = max(maximum, en_cours)
-        assert panel_fini.wait(10), "un sous-processus bloque la boucle"
-        with verrou:
-            en_cours -= 1
-        return "Liste" if "--list-elections" in args else "Erreur : refus"
-
-    calculer = query_elections.calculer_comparaison
-    monkeypatch.setattr(serveur, "_run_script", faux_script)
-    monkeypatch.setattr(query_elections, "calculer_comparaison",
-                        lambda *a: (calculer(*a), panel_fini.set())[0])
-    *listes, refus, _ = appeler(*[{"action": "list_elections"}] * 4,
-                                {"action": "query_results", "election_id": "x"}, CAS[0][0])
-    assert maximum == 1
-    assert [structure(r) for r in listes] == [{"action": "list_elections", "texte": "Liste"}] * 4
-    assert refus.isError and refus.content[0].text == "Erreur : refus"
 
 
 def test_actions_documentees():

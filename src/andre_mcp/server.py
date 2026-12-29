@@ -27,7 +27,7 @@ from prometheus_client import (
 )
 from starlette.responses import Response
 
-from andre_mcp import __version__, admin, dlp, elections as panels_elections, elus, fusions, sociodem
+from andre_mcp import __version__, admin, dlp, elections as elections_mcp, elus, fusions, sociodem
 from andre_mcp import usage as _usage
 from andre_mcp.db import borne_threads
 from andre_mcp.execution import ErreurOutil, executer_calcul
@@ -38,7 +38,6 @@ from andre_mcp.schemas import (
     ResultatElus,
     ResultatFusions,
     ResultatSociodem,
-    TexteElections,
 )
 
 # Répertoire racine du projet André (parent de andre-mcp/)
@@ -95,7 +94,7 @@ _CLIENT_CATEGORIES = {
 _MAX_CONCURRENCY = int(os.environ.get("ANDRE_MCP_MAX_CONCURRENCY", "8"))
 _ACQUIRE_TIMEOUT = float(os.environ.get("ANDRE_MCP_ACQUIRE_TIMEOUT", "20"))
 _concurrency_guard = threading.BoundedSemaphore(_MAX_CONCURRENCY)
-# Calculs lourds (élus, panels électoraux) : un seul à la fois, tous outils confondus, sans
+# Calculs lourds (élus, résultats électoraux) : un seul à la fois, tous outils confondus, sans
 # occuper de place dans la garde commune.
 _garde_lourds = threading.BoundedSemaphore(1)
 _BUSY_MESSAGE = (
@@ -344,18 +343,6 @@ async def _calculer(
         raise ErreurOutil(f"Erreur : {e}") from e
 
 
-async def _lancer_script(action: str, script: str, args: list[str], file: anyio.CapacityLimiter) -> CallToolResult:
-    """Action encore en sous-processus : hors de la boucle, mais une à la fois.
-
-    Ces scripts se suivaient déjà tant qu'ils bloquaient la boucle ; lancés ensemble, ils
-    multiplieraient la mémoire par leur nombre. Ils attendent leur tour sans délai, comme avant.
-    """
-    texte = await anyio.to_thread.run_sync(_run_script, script, args, limiter=file)
-    if texte.lstrip().lower().startswith(("erreur", "error", "❌")):
-        raise ErreurOutil(texte)
-    return _resultat(texte, TexteElections(action=action, texte=texte))
-
-
 def create_server() -> FastMCP:
     """Crée et configure le serveur MCP André.
 
@@ -408,8 +395,6 @@ def create_server() -> FastMCP:
 
 def _register_tools(mcp: FastMCP) -> None:
     """Enregistre les outils MCP."""
-    file_scripts = anyio.CapacityLimiter(1)
-
     @mcp.tool(
         title="Résultats électoraux",
         annotations=ToolAnnotations(
@@ -466,7 +451,8 @@ def _register_tools(mcp: FastMCP) -> None:
 
         Actions de base : list_elections, query_results, list_bureaux, query_bureau,
         query_by_bureau, rank_bureaux, list_circonscriptions, query_circonscription,
-        list_cantons, query_canton, search_candidate, query_candidatures, etc.
+        list_cantons, query_canton, search_candidate, query_candidatures,
+        list_ferd_elections, list_candidature_elections.
 
         Actions « panel » (1 appel = analyse complète, évite les boucles) :
         - compare_elections : compare deux scrutins pour un territoire
@@ -496,8 +482,8 @@ def _register_tools(mcp: FastMCP) -> None:
         - bureau_breakdown : pivot par bureau (top_n nuances, ou candidats pour une
           présidentielle, + participation, with_sociodem optionnel) pour commune_code + election_id.
         """
-        if action in panels_elections.PANELS:
-            return await _calculer("query_elections", lambda qe: panels_elections.preparer(
+        if action in elections_mcp.PANELS:
+            return await _calculer("query_elections", lambda qe: elections_mcp.preparer(
                 qe, action,
                 election_id=election_id, compare_to_election=compare_to_election, elections=elections,
                 commune_code=commune_code, commune_codes=commune_codes,
@@ -507,80 +493,15 @@ def _register_tools(mcp: FastMCP) -> None:
                 commune_metric=commune_metric, condition=condition, sort_by=sort_by, order=order,
                 limit=limit, group_by=group_by, top_n=top_n, with_sociodem=with_sociodem), garde=_garde_lourds)
 
-        args = []
-
-        # Mapping action → flags CLI
-        if action == "list_elections":
-            args.append("--list-elections")
-        elif action == "list_ferd_elections":
-            args.append("--list-ferd-elections")
-        else:
-            if election_id:
-                args.extend(["--election", election_id])
-
-        if commune_code:
-            args.extend(["--commune", commune_code])
-        if departement_code:
-            args.extend(["--departement", departement_code])
-        if region_code:
-            args.extend(["--region", region_code])
-        if bureau_id:
-            args.extend(["--bureau", bureau_id])
-        if bureau_code:
-            args.extend(["--bureau-code", bureau_code])
-        if candidate_name:
-            args.extend(["--candidate", candidate_name])
-        if family_name:
-            args.extend(["--family", family_name])
-        if by_family:
-            args.append("--by-family")
-        if with_sociodem:
-            args.append("--with-sociodem")
-        if rank_metric:
-            args.extend(["--metric", rank_metric])
-        if order:
-            args.extend(["--order", order])
-        if limit is not None:
-            args.extend(["--limit", str(limit)])
-        if offset is not None:
-            args.extend(["--offset", str(offset)])
-        if use_ferd_coding:
-            args.append("--ferd-nuance")
-        if nuance_level is not None:
-            args.extend(["--nuance-level", str(nuance_level)])
-        if circonscription_code:
-            args.extend(["--circonscription", circonscription_code])
-        if canton_code:
-            args.extend(["--canton", canton_code])
-
-        # Actions spécifiques
-        if action == "query_by_bureau":
-            args.append("--by-bureau")
-        elif action == "rank_bureaux":
-            args.append("--rank-bureaux")
-        elif action == "list_bureaux":
-            args.append("--list-bureaux")
-        elif action == "list_cantons":
-            args.append("--list-cantons")
-        elif action == "list_circonscriptions":
-            args.append("--list-circonscriptions")
-        elif action == "search_candidate":
-            if candidate_query:
-                args.extend(["--search-candidate", candidate_query])
-        elif action == "query_candidatures":
-            args.append("--query-candidatures")
-            if candidate_search:
-                args.extend(["--candidate-search", candidate_search])
-            if list_search:
-                args.extend(["--list-search", list_search])
-            if nuance_code:
-                args.extend(["--nuance-code", nuance_code])
-            if scrutin_type:
-                args.extend(["--scrutin-type", scrutin_type])
-        elif action == "list_candidature_elections":
-            args.append("--list-candidature-elections")
-
-        return await _lancer_script(action, "query_elections.py", args, file_scripts)
+        return await _calculer("query_elections", lambda qe: elections_mcp.preparer_resultats(
+            qe, action,
+            election_id=election_id, commune_code=commune_code, departement_code=departement_code,
+            region_code=region_code, circonscription_code=circonscription_code, canton_code=canton_code,
+            bureau_id=bureau_id, bureau_code=bureau_code, candidate_name=candidate_name,
+            family_name=family_name, by_family=by_family, rank_metric=rank_metric, order=order,
+            limit=limit, offset=offset, use_ferd_coding=use_ferd_coding, nuance_level=nuance_level,
+            candidate_query=candidate_query, candidate_search=candidate_search, list_search=list_search,
+            nuance_code=nuance_code, scrutin_type=scrutin_type, with_sociodem=with_sociodem), garde=_garde_lourds)
 
     @mcp.tool(
         title="Divisions administratives",

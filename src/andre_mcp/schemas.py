@@ -8,7 +8,7 @@ Un champ inattendu est refusé : un avertissement ajouté au calcul ne peut pas 
 import math
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict
+from pydantic import BaseModel, BeforeValidator, ConfigDict, WithJsonSchema
 
 
 def _sans_nan(valeur: Any) -> Any:
@@ -537,7 +537,9 @@ ResultatFusions = StatutsListes | SimulationFusions
 
 # Ligne dont les colonnes dépendent de la demande (score_<scrutin>, pct_<nuance>…).
 Cellule = Annotated[bool | int | float | str | None, BeforeValidator(_sans_nan)]
-Ligne = dict[str, Cellule]
+# Schéma déclaré sans le type des cellules, que Pydantic contrôle déjà : chaque appel est revalidé
+# contre toutes les formes de réponse, ce qui prenait 1,5 s pour 1 000 lignes.
+Ligne = Annotated[dict[str, Cellule], WithJsonSchema({"type": "object"})]
 
 
 class LigneComparaison(_Schema):
@@ -642,10 +644,104 @@ ResultatPanel = (
 )
 
 
-class TexteElections(_Schema):
-    """Action pas encore portée : le texte de la CLI, sans données structurées."""
-    action: str
-    texte: str
+class _Resultats(_Schema):
+    results: list[Ligne]
+    avis: str | None = None  # codage FERD activé d'office ou indisponible, jointure impossible
+    note: str | None = None  # pourquoi `results` est vide
 
 
-ResultatElections = ResultatPanel | TexteElections
+class ListeScrutins(_Resultats):
+    action: Literal["list_elections", "list_ferd_elections", "list_candidature_elections"]
+
+
+class ListeTerritoires(_Resultats):
+    action: Literal["list_bureaux", "list_circonscriptions", "list_cantons"]
+    election_id: str
+    commune_code: str | None = None
+    departement_code: str | None = None
+    departement: str | None = None
+
+
+class ResultatsScrutin(_Resultats):
+    """Voix par candidat, ou par famille avec `by_family`, sur un territoire."""
+    action: Literal["query_results", "query_bureau", "query_circonscription", "query_canton"]
+    niveau: Literal["national", "region", "departement", "circonscription", "canton", "commune", "bureau"]
+    election_id: str
+    region_code: str | None = None
+    region: str | None = None
+    departement_code: str | None = None
+    departement: str | None = None
+    circonscription_code: str | None = None
+    composition: str | None = None
+    canton_code: str | None = None
+    canton: str | None = None
+    commune_code: str | None = None
+    bureau_id: str | None = None
+    by_family: bool
+    ferd: bool
+    nuance_level: int | None
+    pct_note: str | None = None  # pourcentages absents ou partiels, données manquantes
+
+
+class CodageFerd(_Schema):
+    enabled: bool
+    level: int
+
+
+class ResultatsParBureau(_Resultats):
+    action: Literal["query_by_bureau"] = "query_by_bureau"
+    election_id: str
+    territory: str
+    by_family: bool
+    candidate: str | None = None
+    ferd: CodageFerd | None = None
+    limit: int | None
+    result_count: int
+
+
+class ClassementBureaux(_Resultats):
+    action: Literal["rank_bureaux"] = "rank_bureaux"
+    election_id: str
+    territory: str
+    metric: Literal["participation", "abstention", "candidate", "family"]
+    ordered_by: str
+    candidate: str | None = None
+    family: str | None = None
+    limit: int | None
+    result_count: int
+
+
+class CandidatTrouve(_Schema):
+    election_id: str
+    nom: Texte
+    prenom: Texte
+    nuance: Texte
+    liste: Texte
+    binome: Texte
+    total_voix: int
+    nb_bureaux: int
+    territoire: dict[str, str]
+
+
+class RechercheCandidat(_Schema):
+    action: Literal["search_candidate"] = "search_candidate"
+    query: str
+    fuzzy: bool
+    matches: list[CandidatTrouve]
+    note: str | None = None
+
+
+class Candidatures(_Resultats):
+    action: Literal["query_candidatures"] = "query_candidatures"
+    election_id: str
+    commune_code: str | None
+    departement_code: str | None
+    total: int  # candidats correspondants ; `results` en montre `limit` à partir de `offset`
+    offset: int
+    limit: int
+
+
+ResultatElections = (
+    ResultatPanel | ListeScrutins | ListeTerritoires | ResultatsScrutin | ResultatsParBureau
+    | ClassementBureaux | RechercheCandidat | Candidatures
+)
