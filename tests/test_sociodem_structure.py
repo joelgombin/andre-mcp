@@ -158,7 +158,7 @@ def test_metriques_comptent_les_echecs():
         return serveur._tool_calls.labels(tool=outil, status="error", client="unknown")._value.get()
 
     instance = serveur.create_server()
-    for outil, arguments in [("query_sociodem", {"action": "inconnue"}), ("query_dlp", {"action": "inconnue"})]:
+    for outil, arguments in [("query_sociodem", {"action": "inconnue"}), ("generate_map", {"election_id": "x", "metric": "inconnue"})]:
         avant = compteur(outil)
         asyncio.run(instance.call_tool(outil, arguments))
         assert compteur(outil) == avant + 1, outil

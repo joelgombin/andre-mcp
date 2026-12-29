@@ -17,6 +17,8 @@ def _sans_nan(valeur: Any) -> Any:
 
 
 Nombre = Annotated[float | None, BeforeValidator(_sans_nan)]
+Entier = Annotated[int | None, BeforeValidator(_sans_nan)]
+Texte = Annotated[str | None, BeforeValidator(_sans_nan)]
 
 
 class _Schema(BaseModel):
@@ -101,3 +103,431 @@ class ComparaisonSociodem(_Schema):
 ResultatSociodem = (
     VariablesSociodem | ProfilSociodem | IndicesSociodem | ClassementSociodem | ComparaisonSociodem
 )
+
+
+# --- query_admin : mêmes noms de champs que `query_admin.py --json` ---
+
+
+class CommuneTrouvee(_Schema):
+    code: str
+    nom: str
+    departement_code: Texte
+    departement_nom: Texte
+    region_code: Texte
+    region_nom: Texte
+    code_epci: Texte
+    nom_epci: Texte
+    type_epci: Texte
+    population: Entier
+    zone: Texte
+    anciens_noms: Texte
+
+
+class CommunesTrouvees(_Schema):
+    action: Literal["search_commune"] = "search_commune"
+    search_term: str
+    results: list[CommuneTrouvee]
+    limite: int
+    note: str | None = None
+
+
+class CirconscriptionCommune(_Schema):
+    code_circonscription: str
+    intitule: Texte
+    is_partial: bool
+
+
+class Mairie(_Schema):
+    nom: Texte
+    adresse: Texte
+    telephone: Texte
+    courriel: Texte
+    site_internet: Texte
+    horaires: Texte
+    url_annuaire: Texte
+
+
+class Commune(_Schema):
+    code: str
+    nom: str
+    type: Texte = None
+    zone: Texte = None
+    population: Entier = None
+    departement_code: Texte = None
+    departement_nom: Texte = None
+    region_code: Texte = None
+    region_nom: Texte = None
+    arrondissement: Texte = None
+    code_epci: Texte = None
+    nom_epci: Texte = None
+    type_epci: Texte = None
+    codes_postaux: Texte = None
+    siren: Texte = None
+    anciens_codes: Texte = None
+    anciens_noms: Texte = None
+    circonscriptions: list[CirconscriptionCommune]
+    mairie: Mairie | None
+
+
+class FicheCommune(_Schema):
+    action: Literal["get_commune"] = "get_commune"
+    commune: Commune
+
+
+class CommuneCodePostal(_Schema):
+    code: str
+    nom: str
+    departement_nom: Texte
+    region_nom: Texte
+    nom_epci: Texte
+    population: Entier
+    codes_postaux: str
+
+
+class CommunesCodePostal(_Schema):
+    action: Literal["search_postal"] = "search_postal"
+    postal_code: str
+    results: list[CommuneCodePostal]
+    note: str | None = None
+
+
+class EpciListe(_Schema):
+    code: str
+    nom: str
+    type: Texte
+    population_municipale: Entier
+    nb_membres: Entier
+
+
+class ListeEpci(_Schema):
+    action: Literal["list_epci"] = "list_epci"
+    departement: str | None
+    results: list[EpciListe]
+    limite: int | None  # None : liste complète du département
+    note: str | None = None
+
+
+class CommuneMembre(_Schema):
+    code: str
+    nom: str
+    departement_nom: Texte
+    population: Entier
+
+
+class Epci(_Schema):
+    code: str
+    nom: str
+    type: Texte = None
+    mode_financement: Texte = None
+    population_totale: Entier = None
+    population_municipale: Entier = None
+    nb_membres: Entier = None
+    communes_membres: list[CommuneMembre]
+
+
+class FicheEpci(_Schema):
+    action: Literal["get_epci"] = "get_epci"
+    epci: Epci
+
+
+class Canton(_Schema):
+    code_departement: str
+    code_canton: str
+    nom_canton: str
+
+
+class ListeCantons(_Schema):
+    action: Literal["list_cantons"] = "list_cantons"
+    departement: str | None
+    results: list[Canton]
+    note: str | None = None
+
+
+class Departement(_Schema):
+    code: str
+    nom: str
+    region_nom: Texte
+    nb_communes: int
+
+
+class ListeDepartements(_Schema):
+    action: Literal["list_departements"] = "list_departements"
+    results: list[Departement]
+
+
+class Region(_Schema):
+    code: str
+    nom: str
+    nb_departements: int
+    nb_communes: int
+    population_totale: Entier
+
+
+class ListeRegions(_Schema):
+    action: Literal["list_regions"] = "list_regions"
+    results: list[Region]
+
+
+ResultatAdmin = (
+    CommunesTrouvees | FicheCommune | CommunesCodePostal | ListeEpci | FicheEpci
+    | ListeCantons | ListeDepartements | ListeRegions
+)
+
+
+# --- query_elus : noms des colonnes BRÉF, comme `query_elus.py --json` ---
+
+
+class EluTrouve(_Schema):
+    IndividualId: str
+    LastName: Texte
+    FirstName: Texte
+    Gender: Texte
+    BirthDate: Texte
+    nb_mandats: int
+    types_mandats: Texte
+
+
+class ElusTrouves(_Schema):
+    action: Literal["search_elu"] = "search_elu"
+    search_term: str
+    results: list[EluTrouve]
+    limite: int
+    note: str | None = None
+
+
+class TypeMandat(_Schema):
+    MandateType: Texte
+    nb_mandats: int
+    nb_individus: int
+    premiere_date: Texte
+    derniere_date: Texte
+
+
+class TypesMandats(_Schema):
+    action: Literal["list_mandate_types"] = "list_mandate_types"
+    results: list[TypeMandat]
+
+
+class Mandat(_Schema):
+    IndividualId: str
+    LastName: Texte
+    FirstName: Texte
+    Gender: Texte
+    MandateType: Texte
+    MandateStartDate: Texte
+    MandateEndDate: Texte
+    IndividualUsedName: Texte
+    AreaName: Texte
+    AreaType: Texte
+    AreaCode: Texte
+    PoliticalNuanceName: Texte
+    ProfessionName: Texte
+    Fonctions: Texte
+    CircoDescription: Texte
+
+
+class ListeElus(_Schema):
+    action: Literal["list_elus"] = "list_elus"
+    results: list[Mandat]
+    limite: int
+    note: str | None = None
+
+
+ResultatElus = ElusTrouves | TypesMandats | ListeElus
+
+
+# --- query_dlp : mêmes noms de champs que `query_dlp.py --json` ---
+
+
+class _PartsClasses(_Schema):
+    pct_cdom: Nombre
+    pct_cmoy: Nombre
+    pct_csub: Nombre
+    pct_ret: Nombre
+    pct_autres: Nombre
+
+
+class LigneSyntheseDlp(_PartsClasses):
+    nb_candidats: int
+    nb_communes: int
+    nb_departements: int
+    nb_listes: int
+    nb_femmes: int
+    nb_hommes: int
+    pct_femmes: Nombre
+    nb_sortants: int
+    pct_sortants: Nombre
+    nb_cdom: int
+    nb_cmoy: int
+    nb_csub: int
+    nb_ret: int
+    nb_autres: int
+
+
+class SyntheseDlp(_Schema):
+    action: Literal["summary"] = "summary"
+    results: list[LigneSyntheseDlp]
+    note: str | None = None
+
+
+class LigneCompositionDlp(_PartsClasses):
+    """Les effectifs par classe ne sont calculés qu'à la commune."""
+    code_commune: Texte = None
+    code_departement: Texte = None
+    nb_candidats: int
+    nb_communes: Entier = None
+    nb_departements: Entier = None
+    nb_listes: Entier = None
+    nb_femmes: Entier = None
+    nb_hommes: Entier = None
+    pct_femmes: Nombre
+    nb_cdom: Entier = None
+    nb_cmoy: Entier = None
+    nb_csub: Entier = None
+    nb_ret: Entier = None
+    nb_autres: Entier = None
+    nb_sortants: Entier = None
+    pct_sortants: Nombre
+
+
+class CompositionDlp(_Schema):
+    action: Literal["composition"] = "composition"
+    territoire: str
+    results: list[LigneCompositionDlp]
+    note: str | None = None
+
+
+class LignePariteDlp(_Schema):
+    sexe: Texte
+    classe_sociale: Texte
+    nb: int
+    pct_dans_sexe: Nombre
+    pct_total: Nombre
+
+
+class PariteDlp(_Schema):
+    action: Literal["parite"] = "parite"
+    results: list[LignePariteDlp]
+    note: str | None = None
+
+
+class LigneListeDlp(_PartsClasses):
+    code_commune: Texte
+    code_departement: Texte
+    numero_panneau: Entier
+    liste_nom: Texte
+    nb_candidats: int
+    nb_femmes: int
+    pct_femmes: Nombre
+    nb_sortants: int
+
+
+class ListesDlp(_Schema):
+    action: Literal["listes"] = "listes"
+    results: list[LigneListeDlp]
+    limite: int
+    note: str | None = None
+
+
+class CandidatDlp(_Schema):
+    code_commune: Texte
+    code_departement: Texte
+    numero_panneau: Entier
+    liste_nom: Texte
+    nom: Texte
+    prenom: Texte
+    sexe: Texte
+    classe_sociale: Texte
+    profession_brute: Texte
+    tete_de_liste: bool | None
+    rang_liste: Entier
+    sortant: bool | None
+    etiquette_politique: Texte
+
+
+class CandidatsDlp(_Schema):
+    action: Literal["candidats"] = "candidats"
+    results: list[CandidatDlp]
+    limite: int
+    note: str | None = None
+
+
+class LigneProfessionDlp(_Schema):
+    profession_brute: Texte
+    classe_sociale: Texte
+    nb: int
+    pct: Nombre
+
+
+class ProfessionsDlp(_Schema):
+    action: Literal["professions"] = "professions"
+    results: list[LigneProfessionDlp]
+    limite: int
+    note: str | None = None
+
+
+class LigneSortantsDlp(_Schema):
+    classe_sociale: Texte
+    sexe: Texte
+    nb: int
+    pct_total: Nombre
+    nb_tetes_de_liste: int
+
+
+class SortantsDlp(_Schema):
+    action: Literal["sortants"] = "sortants"
+    results: list[LigneSortantsDlp]
+    note: str | None = None
+
+
+ResultatDlp = (
+    SyntheseDlp | CompositionDlp | PariteDlp | ListesDlp | CandidatsDlp | ProfessionsDlp | SortantsDlp
+)
+
+
+# --- simulate_fusions : mêmes noms de champs que `fusion_simulator.py` ---
+
+
+class StatutListe(_Schema):
+    name: str
+    nuance: str
+    votes_t1: int
+    pct_exprimes_t1: float
+    status: Literal["maintien", "fusion_possible", "eliminee"]
+
+
+class StatutsListes(_Schema):
+    action: Literal["status"] = "status"
+    election_id: str
+    commune_code: str
+    statuses: list[StatutListe]
+
+
+class SiegesListe(_Schema):
+    list_name: str
+    prime_seats: int
+    proportional_seats: int
+    total_seats: int
+    has_majority: bool
+
+
+class ScenarioFusion(_Schema):
+    description: str
+    maintained_lists: list[str]
+    fusions: dict[str, list[str]]
+    estimated_votes_t2: dict[str, int]
+    seat_allocation: list[SiegesListe]
+    majority_list: str | None
+
+
+class SimulationFusions(_Schema):
+    action: Literal["simulate"] = "simulate"
+    election_id: str
+    commune_code: str
+    report_rate: float
+    acquise_au_premier_tour: bool
+    scenarios: list[ScenarioFusion]
+    note: str | None = None
+
+
+ResultatFusions = StatutsListes | SimulationFusions

@@ -6,6 +6,7 @@ from types import ModuleType
 import duckdb
 
 from andre_mcp import schemas
+from andre_mcp.demande import verifier
 from andre_mcp.execution import ErreurOutil
 
 Reponse = tuple[str, schemas.ResultatSociodem]
@@ -33,20 +34,13 @@ def preparer(
     order: str | None,
 ) -> Callable[[duckdb.DuckDBPyConnection], Reponse]:
     """Vérifie les paramètres et renvoie le calcul à exécuter avec une connexion."""
-    requis = {
+    verifier(action, {
+        "list_variables": {},
         "profile": {"commune_code": commune_code},
         "indices": {"commune_code": commune_code},
         "rank": {"commune_code": commune_code, "variable": variable},
         "compare": {"commune_codes": commune_codes},
-    }
-    if action not in requis:
-        raise ErreurOutil(
-            f"Erreur : action inconnue '{action}'. "
-            f"Actions : list_variables, {', '.join(requis)}."
-        )
-    manquants = [nom for nom, valeur in requis[action].items() if not valeur]
-    if manquants:
-        raise ErreurOutil(f"Erreur : {' et '.join(manquants)} requis pour {action}.")
+    })
     ordre = (order or "desc").lower()
     if ordre not in ("asc", "desc"):
         raise ErreurOutil(f"Erreur : order doit valoir 'asc' ou 'desc', pas {order!r}.")
@@ -54,25 +48,14 @@ def preparer(
     commune = qs.code_insee(commune_code)
     if action == "rank":
         # Avant d'ouvrir la base : l'erreur ne dépend pas des données.
-        try:
-            qs.verifier_variable(variable)
-        except qs.ErreurSociodem as e:
-            raise ErreurOutil(f"Erreur : {e}") from e
+        qs.verifier_variable(variable)
 
-    calculs = {
+    return {
         "profile": lambda con: _profil(qs, con, commune),
         "indices": lambda con: _indices(qs, con, commune),
         "rank": lambda con: _classement(qs, con, variable, commune, ordre),
         "compare": lambda con: _comparaison(qs, con, commune_codes),
-    }
-
-    def calcul(con: duckdb.DuckDBPyConnection) -> Reponse:
-        try:
-            return calculs[action](con)
-        except qs.ErreurSociodem as e:
-            raise ErreurOutil(f"Erreur : {e}") from e
-
-    return calcul
+    }[action]
 
 
 def _profil(qs: ModuleType, con: duckdb.DuckDBPyConnection, commune: str) -> Reponse:

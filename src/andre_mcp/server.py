@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Annotated, Any
@@ -26,11 +27,17 @@ from prometheus_client import (
 )
 from starlette.responses import Response
 
-from andre_mcp import __version__, sociodem
+from andre_mcp import __version__, admin, dlp, elus, fusions, sociodem
 from andre_mcp import usage as _usage
 from andre_mcp.db import borne_threads
 from andre_mcp.execution import ErreurOutil, executer_calcul
-from andre_mcp.schemas import ResultatSociodem
+from andre_mcp.schemas import (
+    ResultatAdmin,
+    ResultatDlp,
+    ResultatElus,
+    ResultatFusions,
+    ResultatSociodem,
+)
 
 # Répertoire racine du projet André (parent de andre-mcp/)
 PROJECT_ROOT = Path(__file__).parent.parent.parent.parent
@@ -86,6 +93,9 @@ _CLIENT_CATEGORIES = {
 _MAX_CONCURRENCY = int(os.environ.get("ANDRE_MCP_MAX_CONCURRENCY", "8"))
 _ACQUIRE_TIMEOUT = float(os.environ.get("ANDRE_MCP_ACQUIRE_TIMEOUT", "20"))
 _concurrency_guard = threading.BoundedSemaphore(_MAX_CONCURRENCY)
+# Une lecture des mandats (1,4 million de lignes dédoublonnées à la volée) prend 250 à 600 Mo :
+# un seul calcul sur les élus à la fois, sans occuper de place dans la garde commune.
+_garde_elus = threading.BoundedSemaphore(1)
 _BUSY_MESSAGE = (
     "Erreur : le serveur André traite trop de requêtes simultanément. "
     "Merci de réessayer dans quelques instants."
@@ -309,6 +319,27 @@ def _resultat(texte: str, donnees: Any) -> CallToolResult:
         # « result » : enveloppe du SDK pour un schéma qui réunit plusieurs formes.
         structuredContent={"result": donnees.model_dump(mode="json")},
     )
+
+
+async def _calculer(
+    nom_module: str,
+    preparer: Callable[[ModuleType], Callable[[duckdb.DuckDBPyConnection], tuple[str, Any]]],
+    garde: threading.Semaphore | None = None,
+) -> CallToolResult:
+    """Prépare un calcul (contrôle des paramètres), puis l'exécute sur sa propre connexion."""
+    module = await anyio.to_thread.run_sync(_charger_module, nom_module)
+    erreurs = await anyio.to_thread.run_sync(_charger_module, "erreurs_calcul")
+    try:
+        return _resultat(*await executer_calcul(
+            lambda: module.get_connection(threads=borne_threads()),
+            preparer(module),
+            garde=garde or _concurrency_guard,
+            attente_max=_ACQUIRE_TIMEOUT,
+            duree_max=_CALCUL_DUREE_MAX,
+            message_occupe=_BUSY_MESSAGE,
+        ))
+    except erreurs.ErreurCalcul as e:
+        raise ErreurOutil(f"Erreur : {e}") from e
 
 
 def create_server() -> FastMCP:
@@ -641,43 +672,21 @@ def _register_tools(mcp: FastMCP) -> None:
             openWorldHint=False,
         ),
     )
-    def query_admin(
+    async def query_admin(
         action: str,
         search_term: str | None = None,
         commune_code: str | None = None,
         postal_code: str | None = None,
         departement_code: str | None = None,
         epci_code: str | None = None,
-    ) -> str:
+    ) -> Annotated[CallToolResult, ResultatAdmin]:
         """Requête les divisions administratives françaises.
 
         Actions : search_commune, get_commune, search_postal,
         list_epci, get_epci, list_cantons, list_departements, list_regions.
         """
-        args = []
-
-        if action == "search_commune" and search_term:
-            args.extend(["--search", search_term])
-        elif action == "get_commune" and commune_code:
-            args.extend(["--commune", commune_code])
-        elif action == "search_postal" and postal_code:
-            args.extend(["--postal-code", postal_code])
-        elif action == "list_epci":
-            args.append("--list-epci")
-            if departement_code:
-                args.extend(["--departement", departement_code])
-        elif action == "get_epci" and epci_code:
-            args.extend(["--epci", epci_code])
-        elif action == "list_cantons":
-            args.append("--list-cantons")
-            if departement_code:
-                args.extend(["--departement", departement_code])
-        elif action == "list_departements":
-            args.append("--list-departements")
-        elif action == "list_regions":
-            args.append("--list-regions")
-
-        return _run_script("query_admin.py", args)
+        return await _calculer("query_admin", lambda qa: admin.preparer(
+            qa, action, search_term, commune_code, postal_code, departement_code, epci_code))
 
     @mcp.tool(
         title="Élus de la République",
@@ -689,7 +698,7 @@ def _register_tools(mcp: FastMCP) -> None:
             openWorldHint=False,
         ),
     )
-    def query_elus(
+    async def query_elus(
         action: str,
         search_term: str | None = None,
         mandate_type: str | None = None,
@@ -698,7 +707,7 @@ def _register_tools(mcp: FastMCP) -> None:
         function: str | None = None,
         profession: str | None = None,
         active_only: bool = False,
-    ) -> str:
+    ) -> Annotated[CallToolResult, ResultatElus]:
         """Requête les élus de la République française (base BRÉF + RNE après 2020).
 
         Actions : search_elu, list_mandate_types, list_elus.
@@ -706,28 +715,9 @@ def _register_tools(mcp: FastMCP) -> None:
         (mandate_type='Maire' vaut function='maire') ; profession = libellé de CSP,
         sans accents requis ('agriculteur', 'cadre') ; active_only = mandats en cours.
         """
-        args = []
-
-        if action == "search_elu" and search_term:
-            args.extend(["--search", search_term])
-        elif action == "list_mandate_types":
-            args.append("--list-mandate-types")
-        elif action == "list_elus":
-            args.append("--list-elus")
-            if mandate_type:
-                args.extend(["--mandate-type", mandate_type])
-            if departement_code:
-                args.extend(["--departement", departement_code])
-            if commune_code:
-                args.extend(["--area-code", commune_code])
-            if function:
-                args.extend(["--function", function])
-            if profession:
-                args.extend(["--profession", profession])
-            if active_only:
-                args.append("--active")
-
-        return _run_script("query_elus.py", args)
+        return await _calculer("query_elus", lambda qe: elus.preparer(
+            qe, action, search_term, mandate_type, departement_code, commune_code,
+            function, profession, active_only), garde=_garde_elus)
 
     @mcp.tool(
         title="Données socio-démographiques",
@@ -751,26 +741,11 @@ def _register_tools(mcp: FastMCP) -> None:
         Données INSEE RP 2022 + Filosofi 2021, interpolées IRIS→BDV.
         Actions : list_variables, profile, indices, rank, compare.
         """
-        qs = await anyio.to_thread.run_sync(_charger_module, "query_sociodem")
         if action == "list_variables":
+            qs = await anyio.to_thread.run_sync(_charger_module, "query_sociodem")
             return _resultat(*sociodem.variables(qs))
-
-        calcul = sociodem.preparer(qs, action, commune_code, variable, commune_codes, order)
-
-        def ouvrir() -> duckdb.DuckDBPyConnection:
-            try:
-                return qs.get_connection(threads=borne_threads())
-            except qs.ErreurSociodem as e:
-                raise ErreurOutil(f"Erreur : {e}") from e
-
-        return _resultat(*await executer_calcul(
-            ouvrir,
-            calcul,
-            garde=_concurrency_guard,
-            attente_max=_ACQUIRE_TIMEOUT,
-            duree_max=_CALCUL_DUREE_MAX,
-            message_occupe=_BUSY_MESSAGE,
-        ))
+        return await _calculer("query_sociodem", lambda qs: sociodem.preparer(
+            qs, action, commune_code, variable, commune_codes, order))
 
     @mcp.tool(
         title="Profil social des candidats municipaux",
@@ -782,7 +757,7 @@ def _register_tools(mcp: FastMCP) -> None:
             openWorldHint=False,
         ),
     )
-    def query_dlp(
+    async def query_dlp(
         action: str,
         commune_code: str | None = None,
         departement_code: str | None = None,
@@ -791,45 +766,16 @@ def _register_tools(mcp: FastMCP) -> None:
         tetes_only: bool = False,
         sortants_only: bool = False,
         search: str | None = None,
-    ) -> str:
+    ) -> Annotated[CallToolResult, ResultatDlp]:
         """Requête les données DLP (composition sociale des candidats municipaux 2020).
 
         ~546 000 candidats dans ~10 000 communes (≥1 000 hab.).
         Classes : CDOM (dominant), CMOY (moyen), CSUB (subalterne), RET (retraité), AUTRES.
         Actions : summary, composition, parite, listes, candidats, professions, sortants.
         """
-        args = ["--json"]
-
-        action_flags = {
-            "summary": "--summary",
-            "composition": "--composition",
-            "parite": "--parite",
-            "listes": "--listes",
-            "candidats": "--candidats",
-            "professions": "--professions",
-            "sortants": "--sortants",
-        }
-        flag = action_flags.get(action)
-        if not flag:
-            return f"Erreur : action inconnue '{action}'"
-        args.append(flag)
-
-        if commune_code:
-            args.extend(["--commune", commune_code])
-        if departement_code:
-            args.extend(["--departement", departement_code])
-        if classe:
-            args.extend(["--classe", classe])
-        if sexe:
-            args.extend(["--sexe", sexe])
-        if tetes_only:
-            args.append("--tetes-only")
-        if sortants_only:
-            args.append("--sortants-only")
-        if search:
-            args.extend(["--search", search])
-
-        return _run_script("query_dlp.py", args)
+        return await _calculer("query_dlp", lambda qd: dlp.preparer(
+            qd, action, commune_code, departement_code, classe, sexe,
+            tetes_only, sortants_only, search))
 
     @mcp.tool(
         title="Carte électorale",
@@ -903,28 +849,19 @@ def _register_tools(mcp: FastMCP) -> None:
             openWorldHint=False,
         ),
     )
-    def simulate_fusions(
+    async def simulate_fusions(
         action: str,
         election_id: str,
         commune_code: str,
         report_rate: float = 0.75,
-    ) -> str:
+    ) -> Annotated[CallToolResult, ResultatFusions]:
         """Simule les scénarios de fusion de listes municipales entre T1 et T2.
 
         Actions : 'status' (classer les listes après T1), 'simulate' (projections T2).
         Uniquement pour les élections municipales.
         """
-        args = ["--election", election_id, "--commune", commune_code]
-
-        if action == "status":
-            args.append("--status")
-        elif action == "simulate":
-            args.append("--simulate")
-            args.extend(["--report-rate", str(report_rate)])
-        else:
-            return f"Erreur : action inconnue '{action}'. Utiliser 'status' ou 'simulate'."
-
-        return _run_script("fusion_simulator.py", args)
+        return await _calculer("fusion_simulator", lambda fs: fusions.preparer(
+            fs, action, election_id, commune_code, report_rate))
 
     @mcp.tool(
         title="Export de données",
