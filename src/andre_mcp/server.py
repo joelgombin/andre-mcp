@@ -27,6 +27,7 @@ from prometheus_client import (
 from starlette.responses import Response
 
 from andre_mcp import __version__, sociodem
+from andre_mcp import usage as _usage
 from andre_mcp.db import borne_threads
 from andre_mcp.execution import ErreurOutil, executer_calcul
 from andre_mcp.schemas import ResultatSociodem
@@ -103,12 +104,20 @@ _SQL_ROW_CAP = int(os.environ.get("ANDRE_MCP_SQL_ROW_CAP", "5000"))
 _MAP_METRICS = ("family", "nuance", "abstention", "participation")
 
 
-def _log_usage(tool: str, client: str, status: str, start: float) -> None:
-    """Émet une ligne de log d'usage sans argument ni contenu utilisateur."""
+def _log_usage(
+    tool: str, client: str, status: str, start: float, sid: str | None = None
+) -> int:
+    """Émet une ligne de log d'usage sans argument ni contenu utilisateur.
+
+    `sid` est l'empreinte anonyme de la session MCP (cf. andre_mcp.usage).
+    Retourne la durée en millisecondes.
+    """
     dur_ms = int((time.monotonic() - start) * 1000)
     _usage_logger.info(
-        "tool=%s client=%s status=%s dur=%dms", tool, client, status, dur_ms
+        "tool=%s client=%s status=%s dur=%dms sid=%s",
+        tool, client, status, dur_ms, sid or "-",
     )
+    return dur_ms
 
 
 def _client_category(server: FastMCP) -> str:
@@ -124,6 +133,16 @@ def _client_category(server: FastMCP) -> str:
         if any(marker in name for marker in markers):
             return category
     return "other" if name else "unknown"
+
+
+def _session_ref(server: FastMCP) -> str | None:
+    """Empreinte anonyme de la session MCP HTTP (None en stdio ou hors requête)."""
+    try:
+        request = server.get_context().request_context.request
+        raw = request.headers.get("mcp-session-id") if request is not None else None
+    except (AttributeError, LookupError, RuntimeError, ValueError):
+        return None
+    return _usage.anonymize_session(raw)
 
 
 def _result_is_error(result: Any) -> bool:
@@ -148,6 +167,7 @@ class InstrumentedFastMCP(FastMCP):
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
         start = time.monotonic()
         client = _client_category(self)
+        sid = _session_ref(self)
         status = "error"
         _tool_in_flight.labels(tool=name).inc()
         try:
@@ -165,7 +185,12 @@ class InstrumentedFastMCP(FastMCP):
             _tool_calls.labels(tool=name, status=status, client=client).inc()
             _tool_duration.labels(tool=name).observe(time.monotonic() - start)
             _tool_in_flight.labels(tool=name).dec()
-            _log_usage(name, client, status, start)
+            dur_ms = _log_usage(name, client, status, start, sid)
+            store = _usage.get_store()
+            if store is not None:
+                store.record(
+                    tool=name, client=client, status=status, dur_ms=dur_ms, sid=sid
+                )
 
 
 def _enforce_select_limit(query: str) -> str:
@@ -2015,6 +2040,10 @@ def run_http(host: str = "0.0.0.0", port: int = 8080):
         server.settings.transport_security = TransportSecuritySettings(
             enable_dns_rebinding_protection=False,
         )
+
+    # Historique d'usage persistant (volume de données), en HTTP seulement : en
+    # stdio, le serveur tourne chez l'utilisateur et n'écrit rien de tel.
+    _usage.configure_store(_usage.default_directory(PROJECT_ROOT))
 
     # On construit l'app nous-mêmes (au lieu de server.run) pour y brancher la
     # 404 personnalisée, puis on lance uvicorn comme le fait le SDK.
