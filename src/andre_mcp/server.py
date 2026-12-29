@@ -1,5 +1,6 @@
 """Serveur MCP André — analyse électorale française."""
 
+import importlib
 import logging
 import os
 import re
@@ -8,10 +9,14 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from types import ModuleType
+from typing import Annotated, Any
 
+import anyio
+import duckdb
 from mcp.server.fastmcp import FastMCP
-from mcp.types import ToolAnnotations
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     Counter,
@@ -21,7 +26,10 @@ from prometheus_client import (
 )
 from starlette.responses import Response
 
-from andre_mcp import __version__
+from andre_mcp import __version__, sociodem
+from andre_mcp.db import borne_threads
+from andre_mcp.execution import ErreurOutil, executer_calcul
+from andre_mcp.schemas import ResultatSociodem
 
 # Répertoire racine du projet André (parent de andre-mcp/)
 PROJECT_ROOT = Path(__file__).parent.parent.parent.parent
@@ -82,6 +90,9 @@ _BUSY_MESSAGE = (
     "Merci de réessayer dans quelques instants."
 )
 
+# Délai d'un calcul exécuté dans le processus du serveur (même valeur que `_run_script`).
+_CALCUL_DUREE_MAX = 120.0
+
 # --- Plafond de lignes pour query_sql : un LIMIT est injecté sur les SELECT/WITH
 #     sans limite explicite, pour éviter de matérialiser des millions de lignes
 #     dans un DataFrame pandas (saturation mémoire/CPU).
@@ -116,8 +127,12 @@ def _client_category(server: FastMCP) -> str:
 
 
 def _result_is_error(result: Any) -> bool:
-    """Détecte les erreurs métier retournées sous forme de contenu MCP."""
-    items = result if isinstance(result, (list, tuple)) else (result,)
+    """Détecte les erreurs : `isError`, ou préfixe « Erreur » pour les outils non portés."""
+    if isinstance(result, CallToolResult):
+        return bool(result.isError)
+    if isinstance(result, tuple):  # (contenu, contenu structuré)
+        result = result[0]
+    items = result if isinstance(result, list) else (result,)
     for item in items:
         text = getattr(item, "text", None)
         if isinstance(text, str) and text.lstrip().lower().startswith(
@@ -139,6 +154,13 @@ class InstrumentedFastMCP(FastMCP):
             result = await super().call_tool(name, arguments)
             status = "error" if _result_is_error(result) else "ok"
             return result
+        except ToolError as e:
+            # Sans cela, le SDK préfixe le message par « Error executing tool … ».
+            if isinstance(e.__cause__, ErreurOutil):
+                return CallToolResult(
+                    isError=True, content=[TextContent(type="text", text=str(e.__cause__))]
+                )
+            raise
         finally:
             _tool_calls.labels(tool=name, status=status, client=client).inc()
             _tool_duration.labels(tool=name).observe(time.monotonic() - start)
@@ -244,6 +266,24 @@ def _run_script(script_name: str, args: list[str]) -> str:
         return _format_script_error(script_name, result.returncode, result.stderr)
 
     return result.stdout.strip()
+
+
+def _charger_module(nom: str) -> ModuleType:
+    """Importe un module de calcul situé à la racine du monorepo."""
+    if not (PROJECT_ROOT / f"{nom}.py").exists():
+        raise ErreurOutil(f"Erreur : script introuvable ({nom}.py). Vérifiez l'installation d'André.")
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.append(str(PROJECT_ROOT))
+    return importlib.import_module(nom)
+
+
+def _resultat(texte: str, donnees: Any) -> CallToolResult:
+    """Réponse structurée, avec le texte pour les clients qui ne lisent que lui."""
+    return CallToolResult(
+        content=[TextContent(type="text", text=texte.strip())],
+        # « result » : enveloppe du SDK pour un schéma qui réunit plusieurs formes.
+        structuredContent={"result": donnees.model_dump(mode="json")},
+    )
 
 
 def create_server() -> FastMCP:
@@ -674,34 +714,38 @@ def _register_tools(mcp: FastMCP) -> None:
             openWorldHint=False,
         ),
     )
-    def query_sociodem(
+    async def query_sociodem(
         action: str,
         commune_code: str | None = None,
         variable: str | None = None,
         commune_codes: str | None = None,
         order: str | None = None,
-    ) -> str:
+    ) -> Annotated[CallToolResult, ResultatSociodem]:
         """Requête les données socio-démographiques au niveau bureau de vote.
 
         Données INSEE RP 2022 + Filosofi 2021, interpolées IRIS→BDV.
         Actions : list_variables, profile, indices, rank, compare.
         """
-        args = []
-
+        qs = await anyio.to_thread.run_sync(_charger_module, "query_sociodem")
         if action == "list_variables":
-            args.append("--list-variables")
-        elif action == "profile" and commune_code:
-            args.extend(["--commune", commune_code, "--profile"])
-        elif action == "indices" and commune_code:
-            args.extend(["--commune", commune_code, "--indices"])
-        elif action == "rank" and commune_code and variable:
-            args.extend(["--commune", commune_code, "--rank-by", variable])
-            if order:
-                args.extend(["--order", order])
-        elif action == "compare" and commune_codes:
-            args.extend(["--compare", commune_codes])
+            return _resultat(*sociodem.variables(qs))
 
-        return _run_script("query_sociodem.py", args)
+        calcul = sociodem.preparer(qs, action, commune_code, variable, commune_codes, order)
+
+        def ouvrir() -> duckdb.DuckDBPyConnection:
+            try:
+                return qs.get_connection(threads=borne_threads())
+            except qs.ErreurSociodem as e:
+                raise ErreurOutil(f"Erreur : {e}") from e
+
+        return _resultat(*await executer_calcul(
+            ouvrir,
+            calcul,
+            garde=_concurrency_guard,
+            attente_max=_ACQUIRE_TIMEOUT,
+            duree_max=_CALCUL_DUREE_MAX,
+            message_occupe=_BUSY_MESSAGE,
+        ))
 
     @mcp.tool(
         title="Profil social des candidats municipaux",

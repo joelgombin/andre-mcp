@@ -10,6 +10,23 @@ _connection: duckdb.DuckDBPyConnection | None = None
 _current_path: Path | None = None
 
 
+def borne_threads() -> int:
+    """Threads DuckDB des calculs faits dans le processus du serveur (défaut 4).
+
+    La borne vaut pour toute l'instance DuckDB, donc pour tous les appels simultanés sur
+    la même base : elle doit être la même pour query_sql et pour les outils portés hors
+    de `_run_script`, sinon le dernier appel l'imposerait aux autres.
+    """
+    for nom in ("DUCKDB_THREADS", "AGENT_DUCKDB_THREADS"):
+        try:
+            threads = int(os.environ.get(nom, ""))
+        except ValueError:
+            continue
+        if threads > 0:
+            return threads
+    return 4
+
+
 def get_connection(
     db_path: Path | None = None,
     load_spatial: bool = False,
@@ -55,11 +72,7 @@ def get_connection(
     # Borne les threads (défaut 4) : sans elle, chaque requête prend tous les
     # cœurs du serveur partagé. Même défaut que les scripts de l'agent
     # (duckdb_config.py à la racine).
-    try:
-        threads = int(os.environ.get("DUCKDB_THREADS", ""))
-    except ValueError:
-        threads = 0
-    _connection.execute(f"SET threads = {threads if threads > 0 else 4}")
+    _connection.execute(f"SET threads = {borne_threads()}")
     _current_path = db_path
 
     if load_spatial:

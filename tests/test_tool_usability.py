@@ -52,6 +52,8 @@ def _call_tool(server, tool_name: str, arguments: dict) -> str:
     """Appelle un outil MCP et retourne le résultat texte."""
     async def _run():
         result = await server.call_tool(tool_name, arguments)
+        if hasattr(result, "content"):  # outil porté : CallToolResult
+            return result.content[0].text
         if not result:
             return ""
         first = result[0] if result else None
