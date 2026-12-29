@@ -238,7 +238,7 @@ def test_schemas_declares_et_scripts_absents(monkeypatch, tmp_path):
 def test_calcul_trop_long_interrompu(monkeypatch, appel, module, calcul):
     """L'interruption n'est avalée par aucun `except` et la place est rendue."""
     garde = threading.BoundedSemaphore(1)
-    monkeypatch.setattr(serveur, "_garde_elus" if appel[0] == "query_elus" else "_concurrency_guard", garde)
+    monkeypatch.setattr(serveur, "_garde_lourds" if appel[0] == "query_elus" else "_concurrency_guard", garde)
     monkeypatch.setattr(serveur, "_CALCUL_DUREE_MAX", 0.3)
     monkeypatch.setattr(module, calcul, lambda con, *a, **k: con.execute(REQUETE_SANS_FIN))
     debut = time.monotonic()

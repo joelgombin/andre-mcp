@@ -531,3 +531,121 @@ class SimulationFusions(_Schema):
 
 
 ResultatFusions = StatutsListes | SimulationFusions
+
+
+# --- query_elections : mêmes noms de champs que `query_elections.py --json` ---
+
+# Ligne dont les colonnes dépendent de la demande (score_<scrutin>, pct_<nuance>…).
+Cellule = Annotated[bool | int | float | str | None, BeforeValidator(_sans_nan)]
+Ligne = dict[str, Cellule]
+
+
+class LigneComparaison(_Schema):
+    groupe: str
+    voix_base: Nombre
+    pct_base: Nombre
+    voix_compare: Nombre
+    pct_compare: Nombre
+    delta_pp: Nombre
+
+
+class ComparaisonElections(_Schema):
+    action: Literal["compare_elections"] = "compare_elections"
+    base_election: str
+    compare_to: str
+    territory: str
+    groupby: Literal["famille", "candidate"]
+    results: list[LigneComparaison]
+    scrutins_sans_donnees: list[str]
+    note: str
+
+
+class VainqueurCirconscription(_Schema):
+    circonscription_code: str
+    circonscription_intitule: Texte
+    candidat: Texte
+    prenom: Texte
+    Nuance: Texte
+    total_voix: Entier
+    pct_exprimes: Nombre
+
+
+class VainqueursCirconscriptions(_Schema):
+    action: Literal["query_all_circonscriptions"] = "query_all_circonscriptions"
+    election_id: str
+    territory: str
+    n_circonscriptions: int
+    winners: list[VainqueurCirconscription]
+    circonscriptions_sans_resultat: list[str]
+    note: str
+
+
+class AgregatReserve(_Schema):
+    score_moyen_exp: Nombre
+    abst_moyen: Nombre
+
+
+class ReserveVoix(_Schema):
+    action: Literal["vote_reserve"] = "vote_reserve"
+    commune: str
+    famille: str
+    scrutins: list[str]
+    n_bureaux: int
+    aggregats_par_scrutin: dict[str, AgregatReserve]
+    bureaux_echantillon: list[Ligne]
+    data_file: str
+    note: str
+
+
+class SelectionCommunes(_Schema):
+    action: Literal["select_communes"] = "select_communes"
+    n_communes: int
+    metric: str | list[str] | None
+    critères: Ligne
+    communes: list[Ligne]
+    data_file: str | None = None  # panel complet, au-delà de 200 communes
+    note: str | None = None
+
+
+class EvolutionSujet(_Schema):
+    """Un sujet : `ensemble`. Plusieurs : `sujets`, `ensembles`, et une colonne `sujet`."""
+    action: Literal["cross_election_panel"] = "cross_election_panel"
+    sujet: str
+    scrutins: list[str]
+    perimetre: Literal["national", "filtré"]
+    n_communes: int
+    communes: list[Ligne]
+    ensemble: dict[str, Nombre] | None = None
+    sujets: list[str] | None = None
+    ensembles: dict[str, dict[str, Nombre]] | None = None
+    sujets_sans_donnees: list[str] | None = None
+    group_by: Literal["region", "departement"] | None = None
+    groupes: list[Ligne] | None = None
+    data_file: str | None = None
+    note: str
+
+
+class PivotBureaux(_Schema):
+    action: Literal["bureau_breakdown"] = "bureau_breakdown"
+    commune: str
+    election_id: str
+    nuances: list[str]
+    n_bureaux: int
+    bureaux: list[Ligne]
+    data_file: str | None = None
+    note: str
+
+
+ResultatPanel = (
+    ComparaisonElections | VainqueursCirconscriptions | ReserveVoix | SelectionCommunes
+    | EvolutionSujet | PivotBureaux
+)
+
+
+class TexteElections(_Schema):
+    """Action pas encore portée : le texte de la CLI, sans données structurées."""
+    action: str
+    texte: str
+
+
+ResultatElections = ResultatPanel | TexteElections

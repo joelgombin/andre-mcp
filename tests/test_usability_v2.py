@@ -49,6 +49,8 @@ class TestResult:
 def _call_tool(server, tool_name: str, arguments: dict) -> str:
     async def _run():
         result = await server.call_tool(tool_name, arguments)
+        if hasattr(result, "content"):  # outil porté : CallToolResult
+            return result.content[0].text
         if not result:
             return ""
         first = result[0]

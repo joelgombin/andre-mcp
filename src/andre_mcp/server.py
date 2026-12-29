@@ -27,16 +27,18 @@ from prometheus_client import (
 )
 from starlette.responses import Response
 
-from andre_mcp import __version__, admin, dlp, elus, fusions, sociodem
+from andre_mcp import __version__, admin, dlp, elections as panels_elections, elus, fusions, sociodem
 from andre_mcp import usage as _usage
 from andre_mcp.db import borne_threads
 from andre_mcp.execution import ErreurOutil, executer_calcul
 from andre_mcp.schemas import (
     ResultatAdmin,
     ResultatDlp,
+    ResultatElections,
     ResultatElus,
     ResultatFusions,
     ResultatSociodem,
+    TexteElections,
 )
 
 # Répertoire racine du projet André (parent de andre-mcp/)
@@ -93,9 +95,9 @@ _CLIENT_CATEGORIES = {
 _MAX_CONCURRENCY = int(os.environ.get("ANDRE_MCP_MAX_CONCURRENCY", "8"))
 _ACQUIRE_TIMEOUT = float(os.environ.get("ANDRE_MCP_ACQUIRE_TIMEOUT", "20"))
 _concurrency_guard = threading.BoundedSemaphore(_MAX_CONCURRENCY)
-# Une lecture des mandats (1,4 million de lignes dédoublonnées à la volée) prend 250 à 600 Mo :
-# un seul calcul sur les élus à la fois, sans occuper de place dans la garde commune.
-_garde_elus = threading.BoundedSemaphore(1)
+# Calculs lourds (élus, panels électoraux) : un seul à la fois, tous outils confondus, sans
+# occuper de place dans la garde commune.
+_garde_lourds = threading.BoundedSemaphore(1)
 _BUSY_MESSAGE = (
     "Erreur : le serveur André traite trop de requêtes simultanément. "
     "Merci de réessayer dans quelques instants."
@@ -342,6 +344,18 @@ async def _calculer(
         raise ErreurOutil(f"Erreur : {e}") from e
 
 
+async def _lancer_script(action: str, script: str, args: list[str], file: anyio.CapacityLimiter) -> CallToolResult:
+    """Action encore en sous-processus : hors de la boucle, mais une à la fois.
+
+    Ces scripts se suivaient déjà tant qu'ils bloquaient la boucle ; lancés ensemble, ils
+    multiplieraient la mémoire par leur nombre. Ils attendent leur tour sans délai, comme avant.
+    """
+    texte = await anyio.to_thread.run_sync(_run_script, script, args, limiter=file)
+    if texte.lstrip().lower().startswith(("erreur", "error", "❌")):
+        raise ErreurOutil(texte)
+    return _resultat(texte, TexteElections(action=action, texte=texte))
+
+
 def create_server() -> FastMCP:
     """Crée et configure le serveur MCP André.
 
@@ -394,6 +408,7 @@ def create_server() -> FastMCP:
 
 def _register_tools(mcp: FastMCP) -> None:
     """Enregistre les outils MCP."""
+    file_scripts = anyio.CapacityLimiter(1)
 
     @mcp.tool(
         title="Résultats électoraux",
@@ -405,7 +420,7 @@ def _register_tools(mcp: FastMCP) -> None:
             openWorldHint=False,
         ),
     )
-    def query_elections(
+    async def query_elections(
         action: str,
         election_id: str | None = None,
         commune_code: str | None = None,
@@ -443,7 +458,7 @@ def _register_tools(mcp: FastMCP) -> None:
         sort_by: str | None = None,
         top_n: int | None = None,
         with_sociodem: bool = False,
-    ) -> str:
+    ) -> Annotated[CallToolResult, ResultatElections]:
         """Requête les données électorales françaises (1999-2026).
 
         Niveaux territoriaux : NATIONAL (aucun filtre), RÉGIONAL (region_code),
@@ -481,111 +496,16 @@ def _register_tools(mcp: FastMCP) -> None:
         - bureau_breakdown : pivot par bureau (top_n nuances, ou candidats pour une
           présidentielle, + participation, with_sociodem optionnel) pour commune_code + election_id.
         """
-        # --- Actions « panel » : chacune construit ses propres flags et retourne
-        #     directement, en miroir du dispatch de l'agent principal (main.py). ---
-        if action == "compare_elections":
-            if not election_id or not compare_to_election:
-                return ("Erreur : election_id et compare_to_election sont requis "
-                        "pour compare_elections.")
-            panel_args = ["--election", election_id, "--compare-to", compare_to_election]
-            if commune_code:
-                panel_args.extend(["--commune", commune_code])
-            elif departement_code:
-                panel_args.extend(["--departement", departement_code])
-            else:
-                return ("Erreur : commune_code ou departement_code est requis "
-                        "pour compare_elections.")
-            if candidate_name:
-                panel_args.extend(["--candidate", candidate_name])
-            return _run_script("query_elections.py", panel_args)
-
-        if action == "query_all_circonscriptions":
-            if not election_id:
-                return ("Erreur : election_id est requis pour "
-                        "query_all_circonscriptions (législatives uniquement).")
-            panel_args = ["--election", election_id, "--all-circonscriptions"]
-            if commune_code:
-                panel_args.extend(["--commune", commune_code])
-            elif departement_code:
-                panel_args.extend(["--departement", departement_code])
-            else:
-                return ("Erreur : commune_code ou departement_code est requis "
-                        "pour query_all_circonscriptions.")
-            return _run_script("query_elections.py", panel_args)
-
-        if action == "vote_reserve":
-            if not commune_code or not famille:
-                return ("Erreur : commune_code et famille sont requis pour "
-                        "vote_reserve (famille = Gauche, Centre, Droite, "
-                        "« Extrême droite » ou Autre).")
-            return _run_script("query_elections.py", [
-                "--vote-reserve", "--commune", commune_code,
-                "--famille", famille, "--json",
-            ])
-
-        if action == "select_communes":
-            panel_args = ["--select-communes", "--json"]
-            if region_code:
-                panel_args.extend(["--region", region_code])
-            if departement_code:
-                panel_args.extend(["--departement", departement_code])
-            if epci:
-                panel_args.extend(["--epci", epci])
-            if commune_codes:
-                panel_args.extend(["--commune-codes", commune_codes])
-            if population_min is not None:
-                panel_args.extend(["--population-min", str(population_min)])
-            if population_max is not None:
-                panel_args.extend(["--population-max", str(population_max)])
-            if election_id:
-                panel_args.extend(["--election", election_id])
-            if commune_metric:
-                panel_args.extend(["--commune-metric", commune_metric])
-            if condition:
-                panel_args.extend(["--condition", condition])
-            if sort_by:
-                panel_args.extend(["--sort-by", sort_by])
-            if limit is not None:
-                panel_args.extend(["--limit", str(limit)])
-            if order:
-                panel_args.extend(["--order", order])
-            return _run_script("query_elections.py", panel_args)
-
-        if action == "cross_election_panel":
-            if not elections:
-                return ("Erreur : elections (ids séparés par des virgules) est "
-                        "requis pour cross_election_panel.")
-            if not (famille or nuance_code):
-                return ("Erreur : famille ou nuance_code est requis pour "
-                        "cross_election_panel.")
-            panel_args = ["--cross-election", "--json", "--elections", elections]
-            if commune_code:
-                panel_args.extend(["--commune", commune_code])
-            if departement_code:
-                panel_args.extend(["--departement", departement_code])
-            if region_code:
-                panel_args.extend(["--region", region_code])
-            if commune_codes:
-                panel_args.extend(["--commune-codes", commune_codes])
-            if famille:
-                panel_args.extend(["--famille", famille])
-            if nuance_code:
-                panel_args.extend(["--nuance", nuance_code])
-            if group_by:
-                panel_args.extend(["--group-by", group_by])
-            return _run_script("query_elections.py", panel_args)
-
-        if action == "bureau_breakdown":
-            if not commune_code or not election_id:
-                return ("Erreur : commune_code et election_id sont requis pour "
-                        "bureau_breakdown.")
-            panel_args = ["--bureau-breakdown", "--json",
-                          "--commune", commune_code, "--election", election_id]
-            if top_n is not None:
-                panel_args.extend(["--top-n", str(top_n)])
-            if with_sociodem:
-                panel_args.append("--with-sociodem")
-            return _run_script("query_elections.py", panel_args)
+        if action in panels_elections.PANELS:
+            return await _calculer("query_elections", lambda qe: panels_elections.preparer(
+                qe, action,
+                election_id=election_id, compare_to_election=compare_to_election, elections=elections,
+                commune_code=commune_code, commune_codes=commune_codes,
+                departement_code=departement_code, region_code=region_code, epci=epci,
+                candidate_name=candidate_name, famille=famille, nuance_code=nuance_code,
+                population_min=population_min, population_max=population_max,
+                commune_metric=commune_metric, condition=condition, sort_by=sort_by, order=order,
+                limit=limit, group_by=group_by, top_n=top_n, with_sociodem=with_sociodem), garde=_garde_lourds)
 
         args = []
 
@@ -660,7 +580,7 @@ def _register_tools(mcp: FastMCP) -> None:
         elif action == "list_candidature_elections":
             args.append("--list-candidature-elections")
 
-        return _run_script("query_elections.py", args)
+        return await _lancer_script(action, "query_elections.py", args, file_scripts)
 
     @mcp.tool(
         title="Divisions administratives",
@@ -717,7 +637,7 @@ def _register_tools(mcp: FastMCP) -> None:
         """
         return await _calculer("query_elus", lambda qe: elus.preparer(
             qe, action, search_term, mandate_type, departement_code, commune_code,
-            function, profession, active_only), garde=_garde_elus)
+            function, profession, active_only), garde=_garde_lourds)
 
     @mcp.tool(
         title="Données socio-démographiques",
